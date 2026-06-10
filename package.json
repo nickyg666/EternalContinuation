@@ -1,0 +1,22 @@
+{
+  "name": "eternal-continuation",
+  "version": "0.1.0",
+  "description": "Auto-continue plugin and skill for opencode. Sends a continue prompt to the most recent session on cold start (e.g. after an OOM kill) and on session.idle.",
+  "license": "MIT",
+  "files": [
+    "plugins/",
+    "skills/"
+  ],
+  "peerDependencies": {
+    "@opencode-ai/plugin": "^1.16.0"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-skill",
+    "auto-continue",
+    "resume",
+    "restart",
+    "session"
+  ]
+}
