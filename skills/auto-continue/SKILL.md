@@ -6,31 +6,45 @@ description: Use when opencode restarts after an OOM-kill or any cold start, or 
 # Auto-Continue Skill
 
 When opencode is restarted (e.g. by systemd's `Restart=on-failure` after
-the OOM killer terminated the process), open sessions are NOT resumed
-automatically. The user has to manually re-open the session and re-issue
-"continue" or "retry" to pick up where things left off.
+the OOM killer terminated the process, or after a reboot), open sessions
+are NOT resumed automatically. The user has to manually re-open the
+session and re-issue "continue" or "retry" to pick up where things left
+off.
 
 This skill + plugin pair fixes that.
 
 ## What it does
 
-The `auto-continue.ts` plugin (in `~/.config/opencode/plugins/`) hooks
-two opencode events:
+The `auto-continue.ts` plugin (in `~/.config/opencode/plugins/`) sends a
+"continue" prompt to the most recent session on three triggers:
 
-1. **`server.connected`** — fires on every cold start, including the
-   post-OOM-kill restart. The plugin:
-   - Lists the most recent 25 sessions via `client.session.list()`.
-   - For each, walks the message history (in reverse) looking for the
-     most recent `TodoWrite` tool call.
-   - If that TodoWrite has any items with status `pending` or
-     `in_progress`, the plugin sends a continue prompt to the session:
-     `"Continue from where you left off. Look at your existing todo
-     list and proceed with the next pending or in_progress item..."`
+1. **`process.start` (the primary trigger)** — the plugin runs inside
+   the opencode server process, and at startup it waits ~20s for the
+   session store to be restored from disk, then finds the most recently
+   updated session and sends it a continue prompt. Retries every 10s
+   (up to 10 tries) until `session.list()` is queryable. This covers
+   cold starts, reboots, and OOM-restarts — even in web mode, where
+   `server.connected` may never fire because no client connects.
 
-2. **`session.idle`** — fires whenever a model turn finishes. The
-   plugin re-checks the most recent TodoWrite; if anything is still
-   pending, it sends another continue prompt. A 10-minute per-session
-   cooldown prevents the model from being spammed.
+2. **`server.connected`** — a client (re)connects. Sends a continue to
+   the most recent session.
+
+3. **`session.idle`** — a model turn finishes in any session. Sends a
+   continue to that session.
+
+A 5-minute per-session cooldown prevents the model from being spammed.
+
+## Design notes
+
+- The plugin deliberately does NOT walk message history looking for
+  TodoWrite calls: opencode's message table can be left in a corrupted
+  state (unterminated JSON) by a SIGKILL during write, and querying it
+  returns 500s. Instead it sends a generic continue prompt ("Check your
+  todo list and proceed with the next pending or in_progress item...")
+  and lets the model reconstruct context from its own session history
+  (replayed by the SDK) and the project's AGENTS.md.
+- It only ever targets the single most recent session, so a fresh start
+  with no sessions does nothing.
 
 ## When to trigger
 
@@ -44,27 +58,24 @@ going?", the answer involves this skill.
 
 - The plugin requires no configuration. It works out of the box as
   long as `~/.config/opencode/plugins/auto-continue.ts` exists.
-- Restart opencode after installing: `sudo systemctl restart opencodeweb`.
-- The plugin is conservative: it only sends a continue if a TodoWrite
-  with incomplete items actually exists. It does NOT auto-start work
-  on sessions that never had a todo list.
+- Restart opencode after changing the plugin:
+  `sudo systemctl restart opencode-web`.
+- After a restart the plugin logs "Triggering continue on <id>
+  (process.start)" via `client.app.log` (opencode's log panel,
+  `service: "auto-continue"`).
 - If a session was OOM-killed mid-tool-call, the model may need a
   retry — the continue prompt says "next pending or in_progress item"
   which is the model's cue to pick the in_progress one.
-- The plugin logs every action via `client.app.log` (visible in
-  opencode's log panel). Look for `service: "auto-continue"`.
 
 ## Failure modes
 
-- If the TodoWrite tool call is too old (>thousands of messages back),
-  walking the history is slow. The plugin caps at 25 sessions, so
-  total cost is bounded.
+- `session.list()` unavailable at startup: plugin retries for ~100s
+  then gives up with a warn log.
 - If the opencode DB is on a read-only filesystem, the
   `client.app.log` calls will fail silently. The continue prompt
   itself is what matters; the log is just a breadcrumb.
-- If the user has explicitly cleared their todos and the session is
-  idle, the plugin does nothing. It does not nag the user with empty
-  continues.
+- The cooldown means an idle session won't get continues more than
+  once per 5 minutes.
 
 ## How to disable
 

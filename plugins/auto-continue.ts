@@ -2,9 +2,13 @@
  * auto-continue plugin for opencode
  *
  * Sends a "continue" prompt to the most recent session whenever:
- *   - the server (re)connects (e.g. systemd Restart=on-failure after
- *     an OOM kill)
+ *   - the opencode process starts (cold start, reboot, OOM-restart via
+ *     systemd Restart=on-failure). This is the primary trigger: in
+ *     web mode the plugin lives inside the server process, and
+ *     `server.connected` only fires when a *client* connects, which
+ *     after a reboot may never happen.
  *   - a session goes idle (the model finished a turn)
+ *   - a client (re)connects (server.connected)
  *
  * We intentionally do NOT inspect message history to find todos:
  * opencode's message table can be left in a corrupted state
@@ -26,6 +30,13 @@ const CONTINUE_PROMPT =
   "from there.  If truly nothing to do, say so in one sentence."
 
 const CONTINUE_COOLDOWN_MS = 5 * 60 * 1000  // 5 minutes per session
+
+// Startup behavior: wait this long after process start before sending
+// the continue (lets the server restore sessions from disk), then keep
+// retrying until the session store is queryable.
+const STARTUP_DELAY_MS = 20 * 1000
+const STARTUP_RETRY_MS = 10 * 1000
+const STARTUP_MAX_TRIES = 10
 
 type OpencodeClient = {
   session: {
@@ -89,6 +100,23 @@ const AutoContinuePlugin: Plugin = async ({ client }) => {
     await log(c, "info", `Triggering continue on ${sessionId} (${reason})`)
     await sendContinue(c, sessionId)
   }
+
+  // Fire once on process start: find the most recent session and send
+  // a continue. Retry until the session store is available (server may
+  // still be restoring sessions from disk at plugin init).
+  async function startupContinue(attempt = 0) {
+    if (attempt >= STARTUP_MAX_TRIES) {
+      await log(c, "warn", "startup continue: giving up, no sessions available")
+      return
+    }
+    const id = await mostRecentSession(c)
+    if (!id) {
+      setTimeout(() => startupContinue(attempt + 1), STARTUP_RETRY_MS)
+      return
+    }
+    await maybeSend(id, "process.start")
+  }
+  setTimeout(() => startupContinue(), STARTUP_DELAY_MS)
 
   return {
     event: async ({ event }) => {
